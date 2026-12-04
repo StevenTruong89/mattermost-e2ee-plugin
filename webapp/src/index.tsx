@@ -13,6 +13,7 @@ interface StoreState {
         channels?: {
             currentChannelId?: string;
             membersInChannel?: Record<string, Record<string, unknown>>;
+            channels?: Record<string, {type?: string}>;
         };
     };
 }
@@ -127,6 +128,7 @@ class E2EEPlugin {
             const currentUserId = state?.entities?.users?.currentUserId || '';
             const membersObj = state?.entities?.channels?.membersInChannel?.[channelId] || {};
             const channelMemberIds = Object.keys(membersObj);
+            const channelType = state?.entities?.channels?.channels?.[channelId]?.type || '';
 
             return (
                 <E2EEModal
@@ -134,6 +136,7 @@ class E2EEPlugin {
                     onClose={() => setVisible(false)}
                     currentUserId={currentUserId}
                     channelId={channelId}
+                    channelType={channelType}
                     channelMemberIds={channelMemberIds}
                     onChannelStatusChanged={(cid, enabled) => {
                         this.channelE2EECache.set(cid, enabled);

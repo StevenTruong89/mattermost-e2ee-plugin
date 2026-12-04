@@ -1,4 +1,4 @@
-import React, {useEffect, useState} from 'react';
+import React, {useEffect, useRef, useState} from 'react';
 import {
     decryptPrivateKeyBackup,
     encryptPrivateKeyBackup,
@@ -15,6 +15,7 @@ import {
     saveChannelKey,
     saveIdentityKeyPair,
 } from '../crypto/keystore';
+import {parseKeyFile, serializeKeyFile} from '../crypto/keyfile';
 import {
     fetchPublicKeys,
     getChannelStatus,
@@ -31,6 +32,7 @@ interface Props {
     onClose: () => void;
     currentUserId: string;
     channelId: string;
+    channelType: string;
     channelMemberIds: string[];
     onChannelStatusChanged: (channelId: string, enabled: boolean) => void;
 }
@@ -40,14 +42,18 @@ export const E2EEModal: React.FC<Props> = ({
     onClose,
     currentUserId,
     channelId,
+    channelType,
     channelMemberIds,
     onChannelStatusChanged,
 }) => {
     const [fingerprint, setFingerprint] = useState<string | null>(null);
     const [channelEnabled, setChannelEnabled] = useState(false);
+    const [canEnableChannel, setCanEnableChannel] = useState(true);
     const [passphrase, setPassphrase] = useState('');
     const [statusMsg, setStatusMsg] = useState<string | null>(null);
     const [busy, setBusy] = useState(false);
+    const fileInputRef = useRef<HTMLInputElement | null>(null);
+    const isPublicChannel = channelType === 'O';
 
     useEffect(() => {
         if (!visible) {
@@ -65,8 +71,10 @@ export const E2EEModal: React.FC<Props> = ({
                 try {
                     const st = await getChannelStatus(channelId);
                     setChannelEnabled(st.enabled);
+                    setCanEnableChannel(st.can_enable !== false);
                 } catch {
                     setChannelEnabled(false);
+                    setCanEnableChannel(true);
                 }
             }
         })();
@@ -130,6 +138,14 @@ export const E2EEModal: React.FC<Props> = ({
 
     const handleToggleChannelE2EE = async () => {
         if (!channelId) {
+            return;
+        }
+        if (!channelEnabled && isPublicChannel) {
+            setStatusMsg('E2EE is not available for public channels. Use a private channel or a direct message.');
+            return;
+        }
+        if (!channelEnabled && !canEnableChannel) {
+            setStatusMsg('Only channel admins can enable E2EE in this channel.');
             return;
         }
         setBusy(true);
@@ -234,6 +250,75 @@ export const E2EEModal: React.FC<Props> = ({
         }
     };
 
+    const handleExportKeyFile = async () => {
+        if (!passphrase) {
+            setStatusMsg('Enter a passphrase first. It encrypts the exported key file.');
+            return;
+        }
+        setBusy(true);
+        setStatusMsg(null);
+        try {
+            const kp = await loadIdentityKeyPair(currentUserId);
+            if (!kp) {
+                throw new Error('No local identity key to export.');
+            }
+            const backup = await encryptPrivateKeyBackup(kp, passphrase);
+            const publicKey = await exportPublicKeyJwk(kp.publicKey);
+            const fp = await fingerprintPublicKey(publicKey);
+            const json = serializeKeyFile({
+                user_id: currentUserId,
+                fingerprint: fp,
+                public_key: publicKey,
+                backup,
+            });
+
+            const blob = new Blob([json], {type: 'application/json'});
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = `mattermost-e2ee-key-${fp.replace(/:/g, '')}.json`;
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+            setStatusMsg('Encrypted key file saved to your computer.');
+        } catch (err) {
+            setStatusMsg(`Error: ${err instanceof Error ? err.message : String(err)}`);
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    const handleImportKeyFile = async (file: File) => {
+        if (!passphrase) {
+            setStatusMsg('Enter the passphrase you used when exporting the key file.');
+            return;
+        }
+        setBusy(true);
+        setStatusMsg(null);
+        try {
+            const keyFile = parseKeyFile(await file.text());
+            const kp = await decryptPrivateKeyBackup(keyFile.backup, passphrase);
+            await saveIdentityKeyPair(currentUserId, kp);
+
+            const jwk = await exportPublicKeyJwk(kp.publicKey);
+            const fp = await fingerprintPublicKey(jwk);
+            await uploadPublicKey(jwk, fp);
+            setFingerprint(fp);
+
+            if (keyFile.user_id && keyFile.user_id !== currentUserId) {
+                setStatusMsg('Identity key restored from file. Note: the file was exported for a different user id.');
+            } else {
+                setStatusMsg('Identity key restored from local key file.');
+            }
+        } catch (err) {
+            setStatusMsg(`Error: ${err instanceof Error ? err.message : String(err)}`);
+        } finally {
+            setBusy(false);
+        }
+    };
+
     return (
         <div style={{
             position: 'fixed',
@@ -320,9 +405,20 @@ export const E2EEModal: React.FC<Props> = ({
                                 {channelEnabled ? '🔒 Encrypted' : '🔓 Disabled'}
                             </strong>
                         </div>
+                        {isPublicChannel && (
+                            <div style={{fontSize: '12px', color: '#b94a48', marginBottom: '10px', lineHeight: 1.4}}>
+                                E2EE is not available for public channels. Use a private channel or a direct message.
+                                {channelEnabled ? ' This public channel was encrypted by an older version; disable it below.' : ''}
+                            </div>
+                        )}
+                        {!isPublicChannel && !channelEnabled && !canEnableChannel && (
+                            <div style={{fontSize: '12px', color: '#b94a48', marginBottom: '10px', lineHeight: 1.4}}>
+                                Only channel admins can enable E2EE in this channel.
+                            </div>
+                        )}
                         <div style={{display: 'flex', gap: '8px', flexWrap: 'wrap'}}>
                             <button
-                                disabled={busy || !fingerprint}
+                                disabled={busy || !fingerprint || (!channelEnabled && (isPublicChannel || !canEnableChannel))}
                                 onClick={handleToggleChannelE2EE}
                                 style={{
                                     padding: '7px 14px',
@@ -361,7 +457,10 @@ export const E2EEModal: React.FC<Props> = ({
 
                 <div style={{marginBottom: '12px', padding: '12px 14px', backgroundColor: '#f6f7f9', borderRadius: '8px'}}>
                     <div style={{fontSize: '12px', fontWeight: 600, marginBottom: '6px', textTransform: 'uppercase', letterSpacing: '0.4px', color: '#555'}}>
-                        Encrypted Key Backup (Zero-Knowledge)
+                        Key Backup &amp; Restore
+                    </div>
+                    <div style={{fontSize: '12px', color: '#666', marginBottom: '10px', lineHeight: 1.4}}>
+                        Your passphrase encrypts the backup. The server never sees your passphrase or an unencrypted private key.
                     </div>
                     <input
                         type="password"
@@ -378,7 +477,10 @@ export const E2EEModal: React.FC<Props> = ({
                             fontSize: '13px',
                         }}
                     />
-                    <div style={{display: 'flex', gap: '8px'}}>
+                    <div style={{fontSize: '11px', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.4px', color: '#777', marginBottom: '6px'}}>
+                        Encrypted server backup
+                    </div>
+                    <div style={{display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '12px'}}>
                         <button
                             disabled={busy}
                             onClick={handleBackupKey}
@@ -393,7 +495,7 @@ export const E2EEModal: React.FC<Props> = ({
                                 fontWeight: 600,
                             }}
                         >
-                            Backup Key
+                            Backup to Server
                         </button>
                         <button
                             disabled={busy}
@@ -409,8 +511,61 @@ export const E2EEModal: React.FC<Props> = ({
                                 fontWeight: 600,
                             }}
                         >
-                            Restore Key
+                            Restore from Server
                         </button>
+                    </div>
+                    <div style={{fontSize: '11px', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.4px', color: '#777', marginBottom: '6px'}}>
+                        Local key file
+                    </div>
+                    <div style={{display: 'flex', gap: '8px', flexWrap: 'wrap'}}>
+                        <button
+                            disabled={busy}
+                            onClick={handleExportKeyFile}
+                            style={{
+                                padding: '7px 12px',
+                                cursor: 'pointer',
+                                backgroundColor: '#fff',
+                                color: '#3d3c40',
+                                border: '1px solid #ccc',
+                                borderRadius: '4px',
+                                fontSize: '13px',
+                                fontWeight: 600,
+                            }}
+                        >
+                            Save to File
+                        </button>
+                        <button
+                            disabled={busy}
+                            onClick={() => fileInputRef.current?.click()}
+                            style={{
+                                padding: '7px 12px',
+                                cursor: 'pointer',
+                                backgroundColor: '#fff',
+                                color: '#3d3c40',
+                                border: '1px solid #ccc',
+                                borderRadius: '4px',
+                                fontSize: '13px',
+                                fontWeight: 600,
+                            }}
+                        >
+                            Restore from File
+                        </button>
+                        <input
+                            ref={fileInputRef}
+                            type="file"
+                            accept="application/json,.json"
+                            style={{display: 'none'}}
+                            onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                e.target.value = '';
+                                if (file) {
+                                    void handleImportKeyFile(file);
+                                }
+                            }}
+                        />
+                    </div>
+                    <div style={{fontSize: '11px', color: '#888', marginTop: '8px', lineHeight: 1.4}}>
+                        The key file is passphrase-encrypted JSON. Keep it somewhere safe: anyone with the file and passphrase can read your encrypted messages.
                     </div>
                 </div>
 

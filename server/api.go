@@ -33,6 +33,7 @@ type WrappedChannelKey struct {
 type ChannelStatus struct {
 	ChannelID string `json:"channel_id"`
 	Enabled   bool   `json:"enabled"`
+	CanEnable bool   `json:"can_enable"`
 	KeyID     string `json:"key_id,omitempty"`
 	UpdatedBy string `json:"updated_by,omitempty"`
 	UpdatedAt int64  `json:"updated_at,omitempty"`
@@ -84,6 +85,21 @@ func (p *Plugin) ensureChannelMember(w http.ResponseWriter, channelID, userID st
 		return false
 	}
 	return true
+}
+
+// canEnableE2EE reports whether the user may enable encryption in this channel.
+// Public channels are never eligible; private channels require channel-admin
+// permissions; direct and group messages have no channel admin, so any member
+// may enable E2EE there.
+func (p *Plugin) canEnableE2EE(channel *model.Channel, userID string) bool {
+	switch channel.Type {
+	case model.ChannelTypeDirect, model.ChannelTypeGroup:
+		return true
+	case model.ChannelTypePrivate:
+		return p.API.HasPermissionToChannel(userID, channel.Id, model.PermissionManageChannelRoles)
+	default:
+		return false
+	}
 }
 
 func (p *Plugin) handleUpsertPublicKey(w http.ResponseWriter, r *http.Request) {
@@ -192,18 +208,36 @@ func (p *Plugin) handleGetChannelStatus(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	channel, appErr := p.API.GetChannel(channelID)
+	if appErr != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to load channel")
+		return
+	}
+	if channel.Type == model.ChannelTypeOpen {
+		// Public channels must never be encrypted, even if an older version stored an enabled status.
+		writeJSON(w, http.StatusOK, ChannelStatus{ChannelID: channelID, Enabled: false, CanEnable: false})
+		return
+	}
+
+	canEnable := p.canEnableE2EE(channel, userID)
+
 	data, appErr := p.API.KVGet(kvPrefixChannelStat + channelID)
 	if appErr != nil {
 		writeJSONError(w, http.StatusInternalServerError, "failed to load channel status")
 		return
 	}
 	if len(data) == 0 {
-		writeJSON(w, http.StatusOK, ChannelStatus{ChannelID: channelID, Enabled: false})
+		writeJSON(w, http.StatusOK, ChannelStatus{ChannelID: channelID, Enabled: false, CanEnable: canEnable})
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(data)
+
+	var status ChannelStatus
+	if err := json.Unmarshal(data, &status); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to load channel status")
+		return
+	}
+	status.CanEnable = canEnable
+	writeJSON(w, http.StatusOK, status)
 }
 
 func (p *Plugin) handleSetChannelStatus(w http.ResponseWriter, r *http.Request) {
@@ -220,6 +254,26 @@ func (p *Plugin) handleSetChannelStatus(w http.ResponseWriter, r *http.Request) 
 	}
 	req.ChannelID = channelID
 	req.UpdatedBy = userID
+
+	channel, appErr := p.API.GetChannel(channelID)
+	if appErr != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to load channel")
+		return
+	}
+	if req.Enabled {
+		switch channel.Type {
+		case model.ChannelTypeOpen:
+			writeJSONError(w, http.StatusForbidden, "end-to-end encryption is not available for public channels")
+			return
+		case model.ChannelTypePrivate:
+			if !p.API.HasPermissionToChannel(userID, channelID, model.PermissionManageChannelRoles) {
+				writeJSONError(w, http.StatusForbidden, "only channel admins can enable end-to-end encryption for this channel")
+				return
+			}
+		}
+	}
+	// Permission is computed per request and must not be persisted with the status.
+	req.CanEnable = false
 
 	data, err := json.Marshal(req)
 	if err != nil {

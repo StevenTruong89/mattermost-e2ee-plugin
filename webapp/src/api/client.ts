@@ -13,6 +13,7 @@ export interface PublicKeyRecord {
 export interface ChannelStatus {
     channel_id: string;
     enabled: boolean;
+    can_enable?: boolean;
     key_id?: string;
     updated_by?: string;
 }

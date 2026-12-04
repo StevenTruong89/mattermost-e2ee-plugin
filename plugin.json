@@ -4,7 +4,7 @@
     "description": "Zero-knowledge End-to-End Encryption for Mattermost channels and direct messages using WebCrypto (ECDH P-256 + AES-GCM-256).",
     "homepage_url": "https://github.com/mattermost/mattermost-plugin-e2ee",
     "support_url": "https://github.com/mattermost/mattermost-plugin-e2ee/issues",
-    "version": "1.0.0",
+    "version": "1.0.4",
     "min_server_version": "7.0.0",
     "server": {
         "executables": {

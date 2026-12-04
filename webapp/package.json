@@ -1,6 +1,6 @@
 {
   "name": "mattermost-plugin-e2ee-webapp",
-  "version": "1.0.0",
+  "version": "1.0.4",
   "description": "Mattermost E2EE Plugin Webapp",
   "main": "dist/main.js",
   "scripts": {
