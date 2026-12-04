@@ -1,0 +1,30 @@
+{
+    "id": "com.mattermost.e2ee",
+    "name": "End-to-End Encryption (E2EE)",
+    "description": "Zero-knowledge End-to-End Encryption for Mattermost channels and direct messages using WebCrypto (ECDH P-256 + AES-GCM-256).",
+    "homepage_url": "https://github.com/mattermost/mattermost-plugin-e2ee",
+    "support_url": "https://github.com/mattermost/mattermost-plugin-e2ee/issues",
+    "version": "1.0.0",
+    "min_server_version": "7.0.0",
+    "server": {
+        "executables": {
+            "linux-amd64": "server/dist/plugin-linux-amd64"
+        }
+    },
+    "webapp": {
+        "bundle_path": "webapp/dist/main.js"
+    },
+    "settings_schema": {
+        "header": "End-to-End Encryption Settings",
+        "footer": "All encryption and decryption happens strictly in the user's browser. The server only stores public keys and wrapped channel keys.",
+        "settings": [
+            {
+                "key": "AllowEncryptedBackup",
+                "display_name": "Allow Encrypted Key Backup",
+                "type": "bool",
+                "help_text": "Allow users to store a passphrase-encrypted backup of their private key on the server.",
+                "default": true
+            }
+        ]
+    }
+}
